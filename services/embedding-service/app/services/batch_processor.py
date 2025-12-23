@@ -120,20 +120,27 @@ class BatchProcessor:
             chunk_id: Chunk ID.
             embedding: Embedding vector.
         """
+        from bson import ObjectId
+
+        # Try ObjectId first (most common case)
+        try:
+            obj_id = ObjectId(chunk_id)
+            result = await db[settings.mongodb.code_chunks_collection].update_one(
+                {"_id": obj_id},
+                {"$set": {"embedding": embedding}},
+            )
+            if result.matched_count > 0:
+                return
+        except Exception:
+            pass
+
+        # Fallback to string ID
         result = await db[settings.mongodb.code_chunks_collection].update_one(
             {"_id": chunk_id},
             {"$set": {"embedding": embedding}},
         )
 
-        if result.modified_count == 0:
-            # Try by string ID
-            from bson import ObjectId
-            result = await db[settings.mongodb.code_chunks_collection].update_one(
-                {"_id": ObjectId(chunk_id)},
-                {"$set": {"embedding": embedding}},
-            )
-
-        if result.modified_count == 0:
+        if result.matched_count == 0:
             logger.warning("Chunk not found for embedding update", chunk_id=chunk_id)
 
     async def process_single(

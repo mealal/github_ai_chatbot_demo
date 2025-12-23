@@ -11,6 +11,14 @@ from common.utils.logging import get_logger
 settings = get_settings()
 logger = get_logger(__name__)
 
+# Voyage AI token limits
+# voyage-code-3 has max 120,000 tokens per batch
+# Use conservative estimate: ~500 tokens per code chunk on average
+# So max batch size should be around 120,000 / 500 = 240 items
+# But we use smaller batches to be safe with large code chunks
+MAX_TOKENS_PER_BATCH = 120000
+ESTIMATED_TOKENS_PER_CHAR = 0.25  # ~4 chars per token for code
+
 
 class VoyageClient:
     """Client for Voyage AI API."""
@@ -22,6 +30,49 @@ class VoyageClient:
         self._embedding_model = settings.voyage.embedding_model
         self._rerank_model = settings.voyage.rerank_model
         self._batch_size = settings.voyage.batch_size
+
+    def _create_token_aware_batches(self, texts: list[str]) -> list[list[str]]:
+        """Create batches that respect token limits.
+
+        Args:
+            texts: List of text strings.
+
+        Returns:
+            List of batches, each within token limit.
+        """
+        batches: list[list[str]] = []
+        current_batch: list[str] = []
+        current_tokens = 0
+
+        for text in texts:
+            # Estimate tokens for this text
+            estimated_tokens = int(len(text) * ESTIMATED_TOKENS_PER_CHAR)
+
+            # If adding this text would exceed limit, start new batch
+            if current_tokens + estimated_tokens > MAX_TOKENS_PER_BATCH and current_batch:
+                batches.append(current_batch)
+                current_batch = []
+                current_tokens = 0
+
+            # If single text exceeds limit, truncate it
+            if estimated_tokens > MAX_TOKENS_PER_BATCH:
+                max_chars = int(MAX_TOKENS_PER_BATCH / ESTIMATED_TOKENS_PER_CHAR)
+                text = text[:max_chars]
+                estimated_tokens = MAX_TOKENS_PER_BATCH
+
+            current_batch.append(text)
+            current_tokens += estimated_tokens
+
+            # Also respect max items per batch from config
+            if len(current_batch) >= self._batch_size:
+                batches.append(current_batch)
+                current_batch = []
+                current_tokens = 0
+
+        if current_batch:
+            batches.append(current_batch)
+
+        return batches
 
     async def embed_texts(
         self,
@@ -43,11 +94,17 @@ class VoyageClient:
         logger.debug("Generating embeddings", count=len(texts), model=self._embedding_model)
 
         try:
-            # Process in batches
+            # Create token-aware batches
+            batches = self._create_token_aware_batches(texts)
             all_embeddings: list[list[float]] = []
 
-            for i in range(0, len(texts), self._batch_size):
-                batch = texts[i:i + self._batch_size]
+            for i, batch in enumerate(batches):
+                logger.debug(
+                    "Processing batch",
+                    batch_num=i + 1,
+                    total_batches=len(batches),
+                    batch_size=len(batch),
+                )
 
                 result = await self._async_client.embed(
                     texts=batch,
@@ -58,7 +115,7 @@ class VoyageClient:
                 all_embeddings.extend(result.embeddings)
 
                 # Small delay between batches to avoid rate limiting
-                if i + self._batch_size < len(texts):
+                if i < len(batches) - 1:
                     await asyncio.sleep(0.1)
 
             logger.debug("Embeddings generated", count=len(all_embeddings))

@@ -259,14 +259,28 @@ Error 409: Sync already pending
 
 **Cause**: Stale sync jobs blocking new syncs.
 
-**Solution**: The system automatically cleans up stale jobs (30+ minutes old). If issue persists:
+**Solution**: The GitHub Sync Service includes automatic stale job detection:
 
+- **Active Detection**: Jobs with no progress updates for 3 minutes are automatically marked as failed
+- **Legacy Fallback**: Jobs without `updated_at` field are cleaned up after 30 minutes
+- **Background Monitor**: Runs every 60 seconds to detect stale jobs
+
+Check active jobs:
 ```bash
-# Manual cleanup
+curl http://localhost:8001/jobs/active
+```
+
+Manually trigger cleanup:
+```bash
+curl -X POST http://localhost:8001/cleanup
+```
+
+If issues persist, manual MongoDB cleanup:
+```bash
 mongosh "mongodb+srv://..." --eval "
   db.sync_jobs.updateMany(
-    {status: {\$in: ['pending', 'running']}, created_at: {\$lt: new Date(Date.now() - 30*60*1000)}},
-    {\$set: {status: 'failed', error_message: 'Manual cleanup'}}
+    {status: {\$in: ['pending', 'running']}},
+    {\$set: {status: 'failed', error_message: 'Manual cleanup', completed_at: new Date()}}
   )
 "
 ```

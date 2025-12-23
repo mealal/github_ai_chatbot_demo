@@ -147,6 +147,19 @@ print(job.progress_percentage)  # 50.0
 job.complete()
 ```
 
+**SyncJob Fields**:
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `status` | `SyncJobStatus` | Job state (pending, running, completed, failed) |
+| `progress` | `SyncProgress` | Progress tracking (total/processed/failed files) |
+| `created_at` | `datetime` | Job creation timestamp |
+| `updated_at` | `datetime` | Last progress update timestamp (for stale detection) |
+| `started_at` | `datetime` | When job started running |
+| `completed_at` | `datetime` | When job finished |
+
+The `updated_at` field is used by the GitHub Sync Service for stale job detection. Jobs without progress updates for 3 minutes are automatically marked as failed.
+
 #### File
 
 ```python

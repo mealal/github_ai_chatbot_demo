@@ -1,5 +1,6 @@
 """GitHub Sync Service main application."""
 
+import asyncio
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta
 from typing import AsyncGenerator
@@ -20,32 +21,57 @@ from app.services.sync_manager import SyncManager
 settings = get_settings()
 logger = get_logger(__name__)
 
-# Stale job threshold - jobs older than this are considered failed
-STALE_JOB_THRESHOLD_MINUTES = 30
+# Stale job detection settings
+# Jobs without progress updates for this duration are considered stale
+STALE_JOB_THRESHOLD_MINUTES = 3
+# Fallback threshold for jobs without updated_at (legacy jobs or initial state)
+LEGACY_STALE_JOB_THRESHOLD_MINUTES = 30
+# How often to check for stale jobs (in seconds)
+STALE_JOB_CHECK_INTERVAL = 60
+
+# Background task handle
+_stale_job_monitor_task: asyncio.Task | None = None
 
 # Global instances
 github_client: GitHubClient | None = None
 sync_manager: SyncManager | None = None
 
 
-async def cleanup_stale_jobs() -> dict:
+async def cleanup_stale_jobs(is_startup: bool = False) -> dict:
     """Clean up stale jobs that are stuck in pending/running state.
+
+    A job is considered stale if:
+    - It has updated_at and hasn't been updated for STALE_JOB_THRESHOLD_MINUTES (3 min)
+    - It has no updated_at (legacy) and created_at is older than LEGACY_STALE_JOB_THRESHOLD_MINUTES (30 min)
 
     This handles cases where:
     - Service crashed during a sync
     - Job got stuck due to network issues
     - Previous sync didn't complete properly
 
+    Args:
+        is_startup: Whether this is being called during service startup.
+
     Returns:
         Cleanup statistics.
     """
     db = get_mongo_database()
-    stale_threshold = datetime.utcnow() - timedelta(minutes=STALE_JOB_THRESHOLD_MINUTES)
+    now = datetime.utcnow()
+    stale_threshold = now - timedelta(minutes=STALE_JOB_THRESHOLD_MINUTES)
+    legacy_stale_threshold = now - timedelta(minutes=LEGACY_STALE_JOB_THRESHOLD_MINUTES)
 
-    # Find stale jobs
+    # Find stale jobs using updated_at for active detection
+    # Or fallback to created_at for legacy jobs without updated_at
     stale_jobs_cursor = db[settings.mongodb.sync_jobs_collection].find({
         "status": {"$in": [SyncJobStatus.PENDING.value, SyncJobStatus.RUNNING.value]},
-        "created_at": {"$lt": stale_threshold},
+        "$or": [
+            # Jobs with updated_at that haven't been updated recently
+            {"updated_at": {"$lt": stale_threshold, "$ne": None}},
+            # Legacy jobs without updated_at - use created_at with longer threshold
+            {"updated_at": None, "created_at": {"$lt": legacy_stale_threshold}},
+            # Jobs where updated_at doesn't exist at all
+            {"updated_at": {"$exists": False}, "created_at": {"$lt": legacy_stale_threshold}},
+        ],
     })
 
     stale_jobs = await stale_jobs_cursor.to_list(length=1000)
@@ -55,15 +81,26 @@ async def cleanup_stale_jobs() -> dict:
     for job_doc in stale_jobs:
         job_id = job_doc["_id"]
         repo_id = job_doc.get("repository_id")
+        updated_at = job_doc.get("updated_at")
+        created_at = job_doc.get("created_at")
+
+        # Calculate how long the job has been stale
+        if updated_at:
+            stale_duration = (now - updated_at).total_seconds() / 60
+            timeout_threshold = STALE_JOB_THRESHOLD_MINUTES
+        else:
+            stale_duration = (now - created_at).total_seconds() / 60 if created_at else 0
+            timeout_threshold = LEGACY_STALE_JOB_THRESHOLD_MINUTES
 
         # Mark job as failed
+        cleanup_source = "service startup" if is_startup else "stale job monitor"
         await db[settings.mongodb.sync_jobs_collection].update_one(
             {"_id": job_id},
             {
                 "$set": {
                     "status": SyncJobStatus.FAILED.value,
-                    "error_message": f"Job timed out after {STALE_JOB_THRESHOLD_MINUTES} minutes (cleaned up on service restart)",
-                    "completed_at": datetime.utcnow(),
+                    "error_message": f"Job stale - no progress updates for {stale_duration:.1f} minutes (threshold: {timeout_threshold} min, detected by {cleanup_source})",
+                    "completed_at": now,
                 }
             },
         )
@@ -81,17 +118,20 @@ async def cleanup_stale_jobs() -> dict:
             if result.modified_count > 0:
                 repos_reset += 1
 
-        logger.info(
+        logger.warning(
             "Cleaned up stale job",
             job_id=str(job_id),
             repository_id=str(repo_id) if repo_id else None,
+            stale_duration_minutes=round(stale_duration, 1),
+            had_updated_at=updated_at is not None,
         )
 
     if jobs_cleaned > 0:
         logger.warning(
-            "Cleaned up stale jobs on startup",
+            "Stale jobs cleanup completed",
             jobs_cleaned=jobs_cleaned,
             repos_reset=repos_reset,
+            is_startup=is_startup,
         )
 
     return {
@@ -100,10 +140,35 @@ async def cleanup_stale_jobs() -> dict:
     }
 
 
+async def stale_job_monitor() -> None:
+    """Background task that monitors and cleans up stale jobs.
+
+    Runs every STALE_JOB_CHECK_INTERVAL seconds to detect jobs
+    that haven't had progress updates for STALE_JOB_THRESHOLD_MINUTES.
+    """
+    logger.info(
+        "Starting stale job monitor",
+        check_interval_seconds=STALE_JOB_CHECK_INTERVAL,
+        stale_threshold_minutes=STALE_JOB_THRESHOLD_MINUTES,
+    )
+
+    while True:
+        try:
+            await asyncio.sleep(STALE_JOB_CHECK_INTERVAL)
+            await cleanup_stale_jobs(is_startup=False)
+        except asyncio.CancelledError:
+            logger.info("Stale job monitor cancelled")
+            break
+        except Exception as e:
+            logger.error("Error in stale job monitor", error=str(e), exc_info=True)
+            # Continue running despite errors
+            await asyncio.sleep(STALE_JOB_CHECK_INTERVAL)
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     """Application lifespan manager."""
-    global github_client, sync_manager
+    global github_client, sync_manager, _stale_job_monitor_task
 
     # Startup
     setup_logging(
@@ -118,8 +183,11 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     await RedisConnection.get_client()
 
     # Clean up any stale jobs from previous runs
-    cleanup_result = await cleanup_stale_jobs()
+    cleanup_result = await cleanup_stale_jobs(is_startup=True)
     logger.info("Startup cleanup complete", **cleanup_result)
+
+    # Start background stale job monitor
+    _stale_job_monitor_task = asyncio.create_task(stale_job_monitor())
 
     # Initialize GitHub client and sync manager
     github_client = GitHubClient()
@@ -129,6 +197,15 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
 
     # Shutdown
     logger.info("Shutting down GitHub Sync Service")
+
+    # Cancel stale job monitor
+    if _stale_job_monitor_task:
+        _stale_job_monitor_task.cancel()
+        try:
+            await _stale_job_monitor_task
+        except asyncio.CancelledError:
+            pass
+
     await MongoDBConnection.close()
     await RedisConnection.close()
 
@@ -312,6 +389,7 @@ async def get_active_jobs() -> dict:
         Active jobs information.
     """
     db = get_mongo_database()
+    now = datetime.utcnow()
 
     # Get pending and running jobs
     cursor = db[settings.mongodb.sync_jobs_collection].find(
@@ -321,14 +399,30 @@ async def get_active_jobs() -> dict:
 
     jobs = []
     async for job_doc in cursor:
-        job_age_minutes = (datetime.utcnow() - job_doc["created_at"]).total_seconds() / 60
+        created_at = job_doc.get("created_at")
+        updated_at = job_doc.get("updated_at")
+
+        # Calculate job age
+        job_age_minutes = (now - created_at).total_seconds() / 60 if created_at else 0
+
+        # Calculate time since last update
+        if updated_at:
+            since_last_update_minutes = (now - updated_at).total_seconds() / 60
+            is_stale = since_last_update_minutes > STALE_JOB_THRESHOLD_MINUTES
+        else:
+            # Legacy job without updated_at - use created_at with longer threshold
+            since_last_update_minutes = job_age_minutes
+            is_stale = job_age_minutes > LEGACY_STALE_JOB_THRESHOLD_MINUTES
+
         jobs.append({
             "job_id": str(job_doc["_id"]),
             "repository_id": str(job_doc.get("repository_id", "")),
             "status": job_doc["status"],
-            "created_at": job_doc["created_at"].isoformat(),
+            "created_at": created_at.isoformat() if created_at else None,
+            "updated_at": updated_at.isoformat() if updated_at else None,
             "age_minutes": round(job_age_minutes, 1),
-            "is_stale": job_age_minutes > STALE_JOB_THRESHOLD_MINUTES,
+            "since_last_update_minutes": round(since_last_update_minutes, 1),
+            "is_stale": is_stale,
             "progress": job_doc.get("progress", {}),
         })
 
@@ -343,6 +437,7 @@ async def get_active_jobs() -> dict:
         "running": running_count,
         "stale": stale_count,
         "stale_threshold_minutes": STALE_JOB_THRESHOLD_MINUTES,
+        "legacy_stale_threshold_minutes": LEGACY_STALE_JOB_THRESHOLD_MINUTES,
         "jobs": jobs,
     }
 

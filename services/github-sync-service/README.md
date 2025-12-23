@@ -25,6 +25,8 @@ The GitHub Sync Service:
 | `/sync` | POST | Start repository sync |
 | `/sync/{job_id}/status` | GET | Get sync job status |
 | `/rate-limit` | GET | Get GitHub API rate limit status |
+| `/jobs/active` | GET | List active sync jobs with stale detection |
+| `/cleanup` | POST | Manually trigger stale job cleanup |
 
 ## Project Structure
 
@@ -84,9 +86,56 @@ GITHUB_ORG_NAME=my-organization
 | `completed` | Successfully finished |
 | `failed` | Sync failed with error |
 
-### Stale Job Cleanup
+### Stale Job Detection
 
-Jobs stuck in `pending` or `running` for more than 30 minutes are automatically cleaned up to prevent blocking new syncs.
+The service includes a background monitor that automatically detects and cleans up stale jobs:
+
+**Active Detection (with `updated_at`):**
+- Jobs update their `updated_at` timestamp on every progress update
+- Jobs without updates for **3 minutes** are marked as stale and failed
+- Runs every 60 seconds in the background
+
+**Legacy Fallback (without `updated_at`):**
+- Older jobs without `updated_at` use `created_at` for detection
+- Jobs older than **30 minutes** are considered stale
+
+**Cleanup Actions:**
+- Stale jobs are marked as `failed` with descriptive error message
+- Associated repository status is reset from `syncing` to `failed`
+- Cleanup runs on service startup and continuously in the background
+
+Check active jobs and stale detection status:
+
+```bash
+curl http://localhost:8001/jobs/active
+```
+
+Response:
+```json
+{
+  "total_active": 1,
+  "pending": 0,
+  "running": 1,
+  "stale": 0,
+  "stale_threshold_minutes": 3,
+  "legacy_stale_threshold_minutes": 30,
+  "jobs": [
+    {
+      "job_id": "...",
+      "status": "running",
+      "updated_at": "2024-01-15T10:30:00Z",
+      "since_last_update_minutes": 1.5,
+      "is_stale": false
+    }
+  ]
+}
+```
+
+Manually trigger cleanup:
+
+```bash
+curl -X POST http://localhost:8001/cleanup
+```
 
 ## Rate Limiting
 
@@ -212,7 +261,14 @@ pytest tests/ --cov=app --cov-report=html
 
 ### "Sync Already Pending" Error
 
-Stale jobs are automatically cleaned up after 30 minutes. If issue persists, check MongoDB for stuck jobs.
+Stale jobs are automatically detected and cleaned up:
+- Active jobs: cleaned up after 3 minutes without progress updates
+- Legacy jobs: cleaned up after 30 minutes
+
+If issue persists:
+1. Check `/jobs/active` endpoint to see current jobs
+2. Manually trigger cleanup with `POST /cleanup`
+3. Check MongoDB for stuck jobs
 
 ### Rate Limit Exceeded
 

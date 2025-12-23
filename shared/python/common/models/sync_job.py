@@ -52,6 +52,7 @@ class SyncJob(BaseModel):
     commit_sha_start: str | None = None  # For incremental sync
     commit_sha_end: str | None = None
     created_at: datetime = Field(default_factory=datetime.utcnow)
+    updated_at: datetime | None = None  # Last progress update timestamp for stale detection
 
     class Config:
         populate_by_name = True

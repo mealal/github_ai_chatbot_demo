@@ -182,7 +182,8 @@ class SyncManager:
                             return file_doc
                         return None
                     except Exception as e:
-                        logger.error("Failed to process file", path=file_info["path"], error=str(e))
+                        error_msg = str(e) or repr(e) or type(e).__name__
+                        logger.error("Failed to process file", path=file_info["path"], error=error_msg, error_type=type(e).__name__)
                         async with progress_lock:
                             job.progress.failed_files += 1
                         return None
@@ -232,7 +233,8 @@ class SyncManager:
             try:
                 await self._trigger_batch_embedding(repository_id)
             except Exception as e:
-                logger.error("Batch embedding failed", repository_id=repository_id, error=str(e))
+                error_msg = str(e) or repr(e) or type(e).__name__
+                logger.error("Batch embedding failed", repository_id=repository_id, error=error_msg, error_type=type(e).__name__)
                 # Don't fail the sync, embedding can be retried later
                 # Mark job as completed with warning
 
@@ -499,6 +501,8 @@ class SyncManager:
             job: Job model.
         """
         job_obj_id = ObjectId(job.id)
+        # Always update the updated_at timestamp for stale job detection
+        job.updated_at = datetime.utcnow()
         await db[settings.mongodb.sync_jobs_collection].update_one(
             {"_id": job_obj_id},
             {"$set": job.to_mongo()},
