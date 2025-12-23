@@ -1,0 +1,25 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+namespace: ai-search
+
+resources:
+  - namespace.yaml
+  - configmaps/common-config.yaml
+  - secrets/secrets.yaml
+  - services/api-gateway.yaml
+  - services/github-sync-service.yaml
+  - services/code-processor-service.yaml
+  - services/embedding-service.yaml
+  - services/search-service.yaml
+  - services/chat-service.yaml
+  - services/mcp-server.yaml
+  - services/web-ui.yaml
+  - services/redis.yaml
+  - ingress.yaml
+  - network-policies.yaml
+  - monitoring/servicemonitor.yaml
+
+commonLabels:
+  app.kubernetes.io/part-of: ai-search
+  app.kubernetes.io/managed-by: kustomize

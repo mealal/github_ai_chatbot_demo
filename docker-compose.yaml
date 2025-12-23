@@ -1,0 +1,215 @@
+version: "3.8"
+
+services:
+  # Redis - Message queue and caching
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    command: redis-server --appendonly yes
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - ai-search-network
+
+  # API Gateway
+  api-gateway:
+    build:
+      context: .
+      dockerfile: services/api-gateway/Dockerfile
+    ports:
+      - "8000:8000"
+    environment:
+      - SERVICE_NAME=api-gateway
+      - SERVICE_PORT=8000
+      - SERVICE_DEBUG=true
+      - SERVICE_LOG_LEVEL=DEBUG
+      - MONGODB_URI=${MONGODB_URI}
+      - MONGODB_DATABASE=epicgames_code_search
+      - REDIS_URL=redis://redis:6379/0
+      - JWT_SECRET_KEY=${JWT_SECRET_KEY:-your-secret-key-change-in-production}
+      - SERVICE_GITHUB_SYNC_URL=http://github-sync-service:8001
+      - SERVICE_CODE_PROCESSOR_URL=http://code-processor-service:8002
+      - SERVICE_EMBEDDING_SERVICE_URL=http://embedding-service:8003
+      - SERVICE_SEARCH_SERVICE_URL=http://search-service:8004
+      - SERVICE_CHAT_SERVICE_URL=http://chat-service:8005
+      - SERVICE_MCP_SERVER_URL=http://mcp-server:8006
+    depends_on:
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import httpx; httpx.get('http://localhost:8000/health/live')"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+    networks:
+      - ai-search-network
+
+  # GitHub Sync Service
+  github-sync-service:
+    build:
+      context: .
+      dockerfile: services/github-sync-service/Dockerfile
+    ports:
+      - "8001:8001"
+    environment:
+      - SERVICE_NAME=github-sync-service
+      - SERVICE_PORT=8001
+      - SERVICE_DEBUG=true
+      - SERVICE_LOG_LEVEL=DEBUG
+      - MONGODB_URI=${MONGODB_URI}
+      - MONGODB_DATABASE=epicgames_code_search
+      - REDIS_URL=redis://redis:6379/0
+      - GITHUB_TOKEN=${GITHUB_TOKEN}
+      - GITHUB_ORG_NAME=epicgames
+      - SERVICE_CODE_PROCESSOR_URL=http://code-processor-service:8002
+    volumes:
+      - github_temp:/tmp/ai_search
+    depends_on:
+      redis:
+        condition: service_healthy
+    networks:
+      - ai-search-network
+
+  # Code Processor Service
+  code-processor-service:
+    build:
+      context: .
+      dockerfile: services/code-processor-service/Dockerfile
+    ports:
+      - "8002:8002"
+    environment:
+      - SERVICE_NAME=code-processor-service
+      - SERVICE_PORT=8002
+      - SERVICE_DEBUG=true
+      - SERVICE_LOG_LEVEL=DEBUG
+      - MONGODB_URI=${MONGODB_URI}
+      - MONGODB_DATABASE=epicgames_code_search
+      - REDIS_URL=redis://redis:6379/0
+      - SERVICE_EMBEDDING_SERVICE_URL=http://embedding-service:8003
+    depends_on:
+      redis:
+        condition: service_healthy
+    networks:
+      - ai-search-network
+
+  # Embedding Service
+  embedding-service:
+    build:
+      context: .
+      dockerfile: services/embedding-service/Dockerfile
+    ports:
+      - "8003:8003"
+    environment:
+      - SERVICE_NAME=embedding-service
+      - SERVICE_PORT=8003
+      - SERVICE_DEBUG=true
+      - SERVICE_LOG_LEVEL=DEBUG
+      - MONGODB_URI=${MONGODB_URI}
+      - MONGODB_DATABASE=epicgames_code_search
+      - REDIS_URL=redis://redis:6379/0
+      - VOYAGE_API_KEY=${VOYAGE_API_KEY}
+      - VOYAGE_EMBEDDING_MODEL=voyage-code-3
+      - VOYAGE_RERANK_MODEL=rerank-2
+    depends_on:
+      redis:
+        condition: service_healthy
+    networks:
+      - ai-search-network
+
+  # Search Service
+  search-service:
+    build:
+      context: .
+      dockerfile: services/search-service/Dockerfile
+    ports:
+      - "8004:8004"
+    environment:
+      - SERVICE_NAME=search-service
+      - SERVICE_PORT=8004
+      - SERVICE_DEBUG=true
+      - SERVICE_LOG_LEVEL=DEBUG
+      - MONGODB_URI=${MONGODB_URI}
+      - MONGODB_DATABASE=epicgames_code_search
+      - REDIS_URL=redis://redis:6379/0
+      - SERVICE_EMBEDDING_SERVICE_URL=http://embedding-service:8003
+    depends_on:
+      redis:
+        condition: service_healthy
+    networks:
+      - ai-search-network
+
+  # Chat Service
+  chat-service:
+    build:
+      context: .
+      dockerfile: services/chat-service/Dockerfile
+    ports:
+      - "8005:8005"
+    environment:
+      - SERVICE_NAME=chat-service
+      - SERVICE_PORT=8005
+      - SERVICE_DEBUG=true
+      - SERVICE_LOG_LEVEL=DEBUG
+      - MONGODB_URI=${MONGODB_URI}
+      - MONGODB_DATABASE=epicgames_code_search
+      - REDIS_URL=redis://redis:6379/0
+      - LLM_PROVIDER=anthropic
+      - LLM_ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY}
+      - LLM_ANTHROPIC_MODEL=claude-sonnet-4-20250514
+      - LLM_OPENAI_API_KEY=${OPENAI_API_KEY:-}
+      - SERVICE_SEARCH_SERVICE_URL=http://search-service:8004
+    depends_on:
+      redis:
+        condition: service_healthy
+    networks:
+      - ai-search-network
+
+  # MCP Server
+  mcp-server:
+    build:
+      context: .
+      dockerfile: services/mcp-server/Dockerfile
+    ports:
+      - "8006:8006"
+    environment:
+      - SERVICE_NAME=mcp-server
+      - SERVICE_PORT=8006
+      - SERVICE_DEBUG=true
+      - SERVICE_LOG_LEVEL=DEBUG
+      - MONGODB_URI=${MONGODB_URI}
+      - MONGODB_DATABASE=epicgames_code_search
+      - REDIS_URL=redis://redis:6379/0
+      - SERVICE_SEARCH_SERVICE_URL=http://search-service:8004
+    depends_on:
+      redis:
+        condition: service_healthy
+    networks:
+      - ai-search-network
+
+  # Web UI
+  web-ui:
+    build:
+      context: ./web-ui
+      dockerfile: Dockerfile
+    ports:
+      - "3000:80"
+    environment:
+      - VITE_API_URL=http://localhost:8000
+    depends_on:
+      - api-gateway
+    networks:
+      - ai-search-network
+
+networks:
+  ai-search-network:
+    driver: bridge
+
+volumes:
+  redis_data:
+  github_temp:

@@ -1,0 +1,320 @@
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny-all
+  namespace: ai-search
+spec:
+  podSelector: {}
+  policyTypes:
+    - Ingress
+    - Egress
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-dns
+  namespace: ai-search
+spec:
+  podSelector: {}
+  policyTypes:
+    - Egress
+  egress:
+    - to: []
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: api-gateway-policy
+  namespace: ai-search
+spec:
+  podSelector:
+    matchLabels:
+      app: api-gateway
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              name: ingress-nginx
+      ports:
+        - protocol: TCP
+          port: 8000
+  egress:
+    # Allow access to all internal services
+    - to:
+        - podSelector:
+            matchLabels:
+              component: sync
+        - podSelector:
+            matchLabels:
+              component: search
+        - podSelector:
+            matchLabels:
+              component: chat
+        - podSelector:
+            matchLabels:
+              component: cache
+    # Allow external HTTPS (for MongoDB Atlas, external APIs)
+    - to: []
+      ports:
+        - protocol: TCP
+          port: 443
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: github-sync-service-policy
+  namespace: ai-search
+spec:
+  podSelector:
+    matchLabels:
+      app: github-sync-service
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app: api-gateway
+      ports:
+        - protocol: TCP
+          port: 8001
+  egress:
+    # Allow access to code-processor, embedding, redis
+    - to:
+        - podSelector:
+            matchLabels:
+              component: processor
+        - podSelector:
+            matchLabels:
+              component: embedding
+        - podSelector:
+            matchLabels:
+              component: cache
+    # Allow GitHub API access
+    - to: []
+      ports:
+        - protocol: TCP
+          port: 443
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: code-processor-service-policy
+  namespace: ai-search
+spec:
+  podSelector:
+    matchLabels:
+      app: code-processor-service
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app: github-sync-service
+      ports:
+        - protocol: TCP
+          port: 8002
+  egress:
+    - to:
+        - podSelector:
+            matchLabels:
+              component: embedding
+        - podSelector:
+            matchLabels:
+              component: cache
+    # MongoDB Atlas
+    - to: []
+      ports:
+        - protocol: TCP
+          port: 443
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: embedding-service-policy
+  namespace: ai-search
+spec:
+  podSelector:
+    matchLabels:
+      app: embedding-service
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app: code-processor-service
+        - podSelector:
+            matchLabels:
+              app: search-service
+      ports:
+        - protocol: TCP
+          port: 8003
+  egress:
+    - to:
+        - podSelector:
+            matchLabels:
+              component: cache
+    # Voyage AI API, MongoDB Atlas
+    - to: []
+      ports:
+        - protocol: TCP
+          port: 443
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: search-service-policy
+  namespace: ai-search
+spec:
+  podSelector:
+    matchLabels:
+      app: search-service
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app: api-gateway
+        - podSelector:
+            matchLabels:
+              app: chat-service
+        - podSelector:
+            matchLabels:
+              app: mcp-server
+      ports:
+        - protocol: TCP
+          port: 8004
+  egress:
+    - to:
+        - podSelector:
+            matchLabels:
+              component: embedding
+        - podSelector:
+            matchLabels:
+              component: cache
+    # MongoDB Atlas
+    - to: []
+      ports:
+        - protocol: TCP
+          port: 443
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: chat-service-policy
+  namespace: ai-search
+spec:
+  podSelector:
+    matchLabels:
+      app: chat-service
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app: api-gateway
+      ports:
+        - protocol: TCP
+          port: 8005
+  egress:
+    - to:
+        - podSelector:
+            matchLabels:
+              component: search
+        - podSelector:
+            matchLabels:
+              component: cache
+    # LLM APIs, MongoDB Atlas
+    - to: []
+      ports:
+        - protocol: TCP
+          port: 443
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: mcp-server-policy
+  namespace: ai-search
+spec:
+  podSelector:
+    matchLabels:
+      app: mcp-server
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              name: ingress-nginx
+      ports:
+        - protocol: TCP
+          port: 8006
+  egress:
+    - to:
+        - podSelector:
+            matchLabels:
+              component: search
+        - podSelector:
+            matchLabels:
+              component: cache
+    # MongoDB Atlas
+    - to: []
+      ports:
+        - protocol: TCP
+          port: 443
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: web-ui-policy
+  namespace: ai-search
+spec:
+  podSelector:
+    matchLabels:
+      app: web-ui
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              name: ingress-nginx
+      ports:
+        - protocol: TCP
+          port: 80
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: redis-policy
+  namespace: ai-search
+spec:
+  podSelector:
+    matchLabels:
+      app: redis
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector: {}
+      ports:
+        - protocol: TCP
+          port: 6379

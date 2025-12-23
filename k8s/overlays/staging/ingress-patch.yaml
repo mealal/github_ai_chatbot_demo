@@ -1,0 +1,46 @@
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: ai-search-ingress
+  namespace: ai-search-staging
+  annotations:
+    kubernetes.io/ingress.class: nginx
+    nginx.ingress.kubernetes.io/ssl-redirect: "true"
+    cert-manager.io/cluster-issuer: letsencrypt-staging
+spec:
+  tls:
+    - hosts:
+        - staging.ai-search.example.com
+      secretName: ai-search-staging-tls
+  rules:
+    - host: staging.ai-search.example.com
+      http:
+        paths:
+          - path: /api
+            pathType: Prefix
+            backend:
+              service:
+                name: api-gateway-staging
+                port:
+                  number: 8000
+          - path: /ws
+            pathType: Prefix
+            backend:
+              service:
+                name: api-gateway-staging
+                port:
+                  number: 8000
+          - path: /mcp
+            pathType: Prefix
+            backend:
+              service:
+                name: mcp-server-staging
+                port:
+                  number: 8006
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: web-ui-staging
+                port:
+                  number: 80

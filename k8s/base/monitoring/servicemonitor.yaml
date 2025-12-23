@@ -1,0 +1,125 @@
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: ai-search-services
+  namespace: ai-search
+  labels:
+    app: ai-search
+    release: prometheus
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/part-of: ai-search
+  endpoints:
+    - port: http
+      path: /metrics
+      interval: 30s
+      scrapeTimeout: 10s
+  namespaceSelector:
+    matchNames:
+      - ai-search
+      - ai-search-staging
+      - ai-search-production
+---
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: ai-search-alerts
+  namespace: ai-search
+  labels:
+    app: ai-search
+    release: prometheus
+spec:
+  groups:
+    - name: ai-search.rules
+      rules:
+        # High error rate
+        - alert: HighErrorRate
+          expr: |
+            sum(rate(http_requests_total{status=~"5..", namespace=~"ai-search.*"}[5m]))
+            / sum(rate(http_requests_total{namespace=~"ai-search.*"}[5m])) > 0.05
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: High error rate in AI Search services
+            description: Error rate is above 5% for the last 5 minutes
+
+        # Service down
+        - alert: ServiceDown
+          expr: up{namespace=~"ai-search.*"} == 0
+          for: 2m
+          labels:
+            severity: critical
+          annotations:
+            summary: AI Search service is down
+            description: "{{ $labels.pod }} has been down for more than 2 minutes"
+
+        # High latency
+        - alert: HighLatency
+          expr: |
+            histogram_quantile(0.95, sum(rate(http_request_duration_seconds_bucket{namespace=~"ai-search.*"}[5m])) by (le, service))
+            > 5
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: High latency in AI Search services
+            description: "{{ $labels.service }} P95 latency is above 5 seconds"
+
+        # High memory usage
+        - alert: HighMemoryUsage
+          expr: |
+            container_memory_usage_bytes{namespace=~"ai-search.*"}
+            / container_spec_memory_limit_bytes{namespace=~"ai-search.*"} > 0.9
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: High memory usage in AI Search services
+            description: "{{ $labels.pod }} memory usage is above 90%"
+
+        # Pod restart
+        - alert: PodRestarting
+          expr: increase(kube_pod_container_status_restarts_total{namespace=~"ai-search.*"}[1h]) > 3
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: Pod is restarting frequently
+            description: "{{ $labels.pod }} has restarted {{ $value }} times in the last hour"
+
+        # HPA at max
+        - alert: HPAMaxedOut
+          expr: |
+            kube_horizontalpodautoscaler_status_current_replicas{namespace=~"ai-search.*"}
+            == kube_horizontalpodautoscaler_spec_max_replicas{namespace=~"ai-search.*"}
+          for: 15m
+          labels:
+            severity: warning
+          annotations:
+            summary: HPA is at maximum replicas
+            description: "{{ $labels.horizontalpodautoscaler }} has been at max replicas for 15 minutes"
+
+        # Search latency
+        - alert: SearchLatencyHigh
+          expr: |
+            histogram_quantile(0.95, sum(rate(search_query_duration_seconds_bucket{namespace=~"ai-search.*"}[5m])) by (le))
+            > 3
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: Search latency is high
+            description: P95 search latency is above 3 seconds
+
+        # Embedding service errors
+        - alert: EmbeddingServiceErrors
+          expr: |
+            rate(embedding_errors_total{namespace=~"ai-search.*"}[5m]) > 0.1
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: Embedding service experiencing errors
+            description: Embedding service error rate is above 0.1/s
